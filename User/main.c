@@ -1,199 +1,178 @@
-/******************************************
-* File Name          : main.c
-* Author             : Dmitriy Kostyuchik
+/*
+ * Hardware test firmware for CH32V307.
+ *
+ * Ethernet RMII remains active. All selected board GPIOs toggle at 1 kHz
+ * (2 kHz timer interrupt, output state changes on each interrupt).
+ */
 
-* Description        : Main program body
-*******************************************/
-
-#include "string.h"
 #include "debug.h"
-
-//#include "uart.h"
 #include "ethernet.h"
 
-#include "veeprom.h"
-#include "uppm_control.h"
+#include <stdint.h>
 
-#include "command_fifo.h"
-#include "frame_parser.h"
-
-void EXTI0_IRQHandler(void)  __attribute__((interrupt("WCH-Interrupt-fast")));
-void TIM3_IRQHandler(void)  __attribute__((interrupt(/*"WCH-Interrupt-fast"*/)));
-
-bool ledState=0;
+void TIM3_IRQHandler(void) __attribute__((interrupt("WCH-Interrupt-fast")));
 
 uint8_t ackFramesCounter = 0;
 
-void PIN_Init()
+typedef struct
 {
-    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA | RCC_APB2Periph_GPIOB |
-                           RCC_APB2Periph_GPIOC | RCC_APB2Periph_GPIOD |
-                           RCC_APB2Periph_AFIO, ENABLE);
+    GPIO_TypeDef *port;
+    uint16_t pin;
+} GpioTestPin;
 
-    GPIO_InitTypeDef  GPIO_InitStructure = {0};
+/*
+ * Board signals from schematic АБВГ.123456.001 Э3, sheet 2.
+ *
+ * Deliberately excluded:
+ *  - RMII: PA1, PA2, PA7, PC1 (MDC), PC4, PC5, PB11, PB12, PB13
+ *  - USART1 console: PA9/PA10
+ *  - SWD/JTAG/boot: PA13/PA14, PA15, PB2, PB3/PB4
+ *
+ * GPIOs are exercised as push-pull outputs. External equipment is assumed
+ * disconnected during this hardware test.
+ */
+static const GpioTestPin gpioTestPins[] =
+{
+    {GPIOA, GPIO_Pin_0},                                      /* ВЫКЛ_ЗИ */
+    {GPIOA, GPIO_Pin_3}, {GPIOA, GPIO_Pin_4},                 /* К_ГВО01_REF/DET */
+    {GPIOA, GPIO_Pin_5}, {GPIOA, GPIO_Pin_6},                 /* К_ГВО02_REF/DET */
 
-    // UART pins
-    GPIO_PinRemapConfig(GPIO_Remap_USART2 | GPIO_FullRemap_USART3, ENABLE);
+    {GPIOB, GPIO_Pin_6}, {GPIOB, GPIO_Pin_7},                 /* АВАРИЯ_ГМ01-1, TSY1 */
+    {GPIOB, GPIO_Pin_8}, {GPIOB, GPIO_Pin_9},                 /* SPI1_CS2, АВАРИЯ_ГМ01-2 */
+    {GPIOB, GPIO_Pin_14}, {GPIOB, GPIO_Pin_15},               /* LED1, LED2 */
 
-//    /* USART2 remap TX-->D.5   RX-->D.6 */
-//    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_5;
-//    GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
-//    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_AF_PP;
-//    GPIO_Init(GPIOD, &GPIO_InitStructure);
-//
-//    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_6;
-//    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IN_FLOATING;
-//    GPIO_Init(GPIOD, &GPIO_InitStructure);
-//
-//    /* USART3 remap TX_1-->D.8  RX_1-->D.9 */
-//    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_8;
-//    GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
-//    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_AF_PP;
-//    GPIO_Init(GPIOD, &GPIO_InitStructure);
-//
-//    // Free pins
-//    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_9;
-//    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IN_FLOATING;
-//    GPIO_Init(GPIOD, &GPIO_InitStructure);
+    {GPIOC, GPIO_Pin_0},                                      /* ВЫКЛ_+6В_ГМ01-4 */
+    {GPIOC, GPIO_Pin_3},                                      /* ВЫКЛ_Г1 */
+    {GPIOC, GPIO_Pin_10}, {GPIOC, GPIO_Pin_11}, {GPIOC, GPIO_Pin_12}, /* SPI2 */
+    {GPIOC, GPIO_Pin_13}, {GPIOC, GPIO_Pin_14}, {GPIOC, GPIO_Pin_15}, /* board control / TSY3 */
 
-    // Key - NP & STROBE
-    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_0;
-    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IN_FLOATING;
-    GPIO_Init(GPIOA, &GPIO_InitStructure);
+    {GPIOD, GPIO_Pin_0}, {GPIOD, GPIO_Pin_1},
+    {GPIOD, GPIO_Pin_2}, {GPIOD, GPIO_Pin_3},                 /* С УППБ 1..4 */
+    {GPIOD, GPIO_Pin_4}, {GPIOD, GPIO_Pin_5},                 /* ВЫКЛ +28В, КОНТ_+28В */
+    {GPIOD, GPIO_Pin_6}, {GPIOD, GPIO_Pin_7},                 /* КОНТ_-9В, SPI1_CS1 */
 
-//    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_14;
-//    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IN_FLOATING;
-//    GPIO_Init(GPIOA, &GPIO_InitStructure);
+    {GPIOE, GPIO_Pin_0}, {GPIOE, GPIO_Pin_1},                 /* TSY2, ТЕМП_DQ */
+    {GPIOE, GPIO_Pin_2}, {GPIOE, GPIO_Pin_3},
+    {GPIOE, GPIO_Pin_4}, {GPIOE, GPIO_Pin_5}, {GPIOE, GPIO_Pin_6}
+};
 
-//    // ?Tst
-//    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_2 | GPIO_Pin_3 | GPIO_Pin_10 | GPIO_Pin_11;
-//    GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
-//    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_Out_PP;
-//    GPIO_Init(GPIOC, &GPIO_InitStructure);
+#define GPIO_TEST_PIN_COUNT (sizeof(gpioTestPins) / sizeof(gpioTestPins[0]))
+
+static volatile uint8_t gpioTestState = 0;
+
+static void GPIO_TestInit(void)
+{
+    GPIO_InitTypeDef gpio = {0};
+    uint8_t i;
+
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA |
+                           RCC_APB2Periph_GPIOB |
+                           RCC_APB2Periph_GPIOC |
+                           RCC_APB2Periph_GPIOD |
+                           RCC_APB2Periph_GPIOE, ENABLE);
+
+    gpio.GPIO_Speed = GPIO_Speed_2MHz;
+    gpio.GPIO_Mode = GPIO_Mode_Out_PP;
+
+    for(i = 0; i < GPIO_TEST_PIN_COUNT; ++i)
+    {
+        gpio.GPIO_Pin = gpioTestPins[i].pin;
+        GPIO_Init(gpioTestPins[i].port, &gpio);
+        GPIO_ResetBits(gpioTestPins[i].port, gpioTestPins[i].pin);
+    }
 }
 
-void INT_Init()
+/*
+ * TIM3 input clock is HCLK for the configured APB1 timer clocking.
+ * A 1 MHz counter and ARR=499 produce a 2 kHz update interrupt.
+ * Toggling on each interrupt gives a 1 kHz square wave on every test pin.
+ */
+static void GPIO_TestTimerInit(void)
 {
-    EXTI_InitTypeDef EXTI_InitStructure = {0};
-
-    GPIO_EXTILineConfig(GPIO_PortSourceGPIOA, GPIO_PinSource0); //PA0 - NP
-    EXTI_InitStructure.EXTI_Line = EXTI_Line0;
-    EXTI_InitStructure.EXTI_Mode = EXTI_Mode_Interrupt;
-    EXTI_InitStructure.EXTI_Trigger = EXTI_Trigger_Rising;
-    EXTI_InitStructure.EXTI_LineCmd = ENABLE;
-
-    EXTI_Init(&EXTI_InitStructure);
-
-//    GPIO_EXTILineConfig(GPIO_PortSourceGPIOA, GPIO_PinSource14); //PA14 - STROBE
-//    EXTI_InitStructure.EXTI_Line = EXTI_Line14;
-//    EXTI_InitStructure.EXTI_Mode = EXTI_Mode_Interrupt;
-//    EXTI_InitStructure.EXTI_Trigger = EXTI_Trigger_Rising;
-//    EXTI_InitStructure.EXTI_LineCmd = ENABLE;
-//
-//    EXTI_Init(&EXTI_InitStructure);
-
-    NVIC_EnableIRQ(EXTI0_IRQn);
-//    NVIC_EnableIRQ(EXTI15_10_IRQn);
-}
-
-void TIM3_Init(void)
-{
-    TIM_TimeBaseInitTypeDef TIM_TimeBaseStructure = { 0 };
+    TIM_TimeBaseInitTypeDef timer = {0};
+    uint32_t timerClockHz = SystemCoreClock;
 
     RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM3, ENABLE);
 
-    TIM_TimeBaseStructure.TIM_Period = SystemCoreClock;
-    TIM_TimeBaseStructure.TIM_Prescaler = 10000; //2880;
-    TIM_TimeBaseStructure.TIM_ClockDivision = 0;
-    TIM_TimeBaseStructure.TIM_CounterMode = TIM_CounterMode_Up;
-    TIM_TimeBaseInit(TIM3, &TIM_TimeBaseStructure);
-    TIM_ITConfig(TIM3, TIM_IT_Update, ENABLE);
+    timer.TIM_Prescaler = (uint16_t)(timerClockHz / 1000000UL - 1UL);
+    timer.TIM_Period = 499;
+    timer.TIM_ClockDivision = TIM_CKD_DIV1;
+    timer.TIM_CounterMode = TIM_CounterMode_Up;
 
-    TIM_Cmd(TIM3, ENABLE);
+    TIM_TimeBaseInit(TIM3, &timer);
     TIM_ClearITPendingBit(TIM3, TIM_IT_Update);
-   // NVIC_EnableIRQ(TIM3_IRQn);
+    TIM_ITConfig(TIM3, TIM_IT_Update, ENABLE);
+    NVIC_EnableIRQ(TIM3_IRQn);
+    TIM_Cmd(TIM3, ENABLE);
 }
 
 int main(void)
 {
-	SystemCoreClockUpdate();
-	Delay_Init();
-	USART_Printf_Init(115200);
+    SystemCoreClockUpdate();
+    Delay_Init();
+    USART_Printf_Init(115200);
 
-	printf("UDP client. Recieving control frames for UPPM\r\n");
-	printf("SystemClk: %d\r\n",SystemCoreClock);
-	printf( "ChipID: %08x\r\n", DBGMCU_GetCHIPID() );
+    printf("\r\nUPPM hardware GPIO test\r\n");
+    printf("System clock: %lu Hz\r\n", (unsigned long)SystemCoreClock);
+    printf("GPIO test pins: %lu; output frequency: 1 kHz\r\n",
+           (unsigned long)GPIO_TEST_PIN_COUNT);
 
-	VEEPROM_Init();
-	PIN_Init();
-	ETHERNET_Init();
-	UPPM_Init();
+    GPIO_TestInit();
 
-	printf("Device serial: %d, ppm number: %d\r\n", VEEPROM_GetSavedData().serial, VEEPROM_GetSavedData().ppmNumber);
+    /* Initialize Ethernet only; do not initialize UPPM/actuator modules. */
+    ETHERNET_Init();
 
-    TIM3_Init();
-    INT_Init();
+    GPIO_TestTimerInit();
 
-    NVIC_SetPriority(TIM3_IRQn,   (3<<5) | (0x01<<4));/* Group priority 3, lower overall priority */
-    NVIC_SetPriority(ETH_IRQn, (2<<5) | (0x01<<4));
-    NVIC_SetPriority(EXTI15_10_IRQn, (1<<5) | (0x01<<4));
-    NVIC_SetPriority(EXTI0_IRQn, (0<<5) | (0x01<<4));/* Group priority 0, overall priority is higher */
-
-    printf("NVIC priorities EXTI: %x, ETH: %x, TIM3: %x\r\n", NVIC->IPRIOR[EXTI0_IRQn], NVIC->IPRIOR[ETH_IRQn], NVIC->IPRIOR[TIM3_IRQn]);
-
-	while(1)
+    while(1)
     {
         ETHDRV_MainTask();
 
-        if(recievedFrameData.frameLength>0)
+        if(recievedFrameData.frameLength > 0)
         {
-            GPIO_SetBits(GPIOC, GPIO_Pin_3);
+            uint16_t frameType =
+                ((uint16_t)recievedFrameData.frameData[POS_FRAME_TYPE_HW] << 8) |
+                recievedFrameData.frameData[POS_FRAME_TYPE_LW];
 
-            uint16_t frameType = recievedFrameData.frameData[POS_FRAME_TYPE_HW]<<8 | recievedFrameData.frameData[POS_FRAME_TYPE_LW];
-            uint8_t ipProtocolType = recievedFrameData.frameData[POS_PROTOCOL];
-
-            switch(frameType)
+            if(frameType == FRAME_TYPE_ARP)
             {
-                case FRAME_TYPE_ARP:
-                {
-                    ETHERNET_ParseArpFrame(&recievedFrameData);
-                }
-                break;
-
-            case FRAME_TYPE_IPv4:
-                switch(ipProtocolType)
-                {
-                case IPv4_PROTOCOL_UDP: ETHERNET_ParseUdpFrame(&recievedFrameData); break;
-                case IPv4_PROTOCOL_ICMP: ETHERNET_ParseIcmpFrame(&recievedFrameData); break;
-                }
-                break;
+                ETHERNET_ParseArpFrame(&recievedFrameData);
             }
+            else if(frameType == FRAME_TYPE_IPv4)
+            {
+                uint8_t protocol = recievedFrameData.frameData[POS_PROTOCOL];
+
+                if(protocol == IPv4_PROTOCOL_ICMP)
+                {
+                    ETHERNET_ParseIcmpFrame(&recievedFrameData);
+                }
+                else if(protocol == IPv4_PROTOCOL_UDP)
+                {
+                    /* UDP is received and classified; application commands
+                     * are intentionally not dispatched in hardware-test mode. */
+                }
+            }
+
             recievedFrameData.frameLength = 0;
-
-            GPIO_ResetBits(GPIOC, GPIO_Pin_3);
         }
-	}
+    }
 }
 
-// IRQ handlers
-void TIM3_IRQHandler()
+void TIM3_IRQHandler(void)
 {
-//    GPIO_WriteBit(GPIOC, GPIO_Pin_10, (ledState == 0) ? (ledState = Bit_SET) : (ledState = Bit_RESET));
-//
-//    if(CommFIFO_Count() == 0)
-//    {
-//        GPIO_WriteBit(GPIOC, GPIO_Pin_11, Bit_SET);
-//    }
-//    else
-//    {
-//        GPIO_WriteBit(GPIOC, GPIO_Pin_11, Bit_RESET);
-//    }
+    uint8_t i;
 
-    ETHERNET_SendFdkFrame();
-    TIM_ClearITPendingBit(TIM3, TIM_IT_Update);
-}
+    if(TIM_GetITStatus(TIM3, TIM_IT_Update) != RESET)
+    {
+        gpioTestState = !gpioTestState;
 
-void EXTI0_IRQHandler(void)
-{
-    EXTI_ClearITPendingBit(EXTI_Line0);
+        for(i = 0; i < GPIO_TEST_PIN_COUNT; ++i)
+        {
+            GPIO_WriteBit(gpioTestPins[i].port,
+                          gpioTestPins[i].pin,
+                          gpioTestState ? Bit_SET : Bit_RESET);
+        }
+
+        TIM_ClearITPendingBit(TIM3, TIM_IT_Update);
+    }
 }
