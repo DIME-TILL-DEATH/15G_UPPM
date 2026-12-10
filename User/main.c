@@ -21,8 +21,8 @@ typedef struct
 
 /*
  * Board signals from schematic АБВГ.123456.001 Э3, sheet 2.
- * RMII pins are reserved by Ethernet. SPI pins are controlled by SPI
- * peripherals and are not included in the GPIO square-wave list.
+ * RMII pins are reserved by Ethernet. Four SPI signal pads are included
+ * in the GPIO square-wave list for electrical-path diagnosis.
  * PA13 and PA14 remain assigned to SWD.
  */
 static const GpioTestPin gpioTestPins[] =
