@@ -13,8 +13,6 @@
 
 void TIM3_IRQHandler(void) __attribute__((interrupt("WCH-Interrupt-fast")));
 
-uint8_t ackFramesCounter = 0;
-
 typedef struct
 {
     GPIO_TypeDef *port;
@@ -25,6 +23,7 @@ typedef struct
  * Board signals from schematic АБВГ.123456.001 Э3, sheet 2.
  * RMII pins are reserved by Ethernet. SPI pins are controlled by SPI
  * peripherals and are not included in the GPIO square-wave list.
+ * PA13 and PA14 remain assigned to SWD.
  */
 static const GpioTestPin gpioTestPins[] =
 {
@@ -32,7 +31,6 @@ static const GpioTestPin gpioTestPins[] =
     {GPIOA, GPIO_Pin_3}, {GPIOA, GPIO_Pin_4},                 /* К_ГВО01_REF/DET */
     {GPIOA, GPIO_Pin_5}, {GPIOA, GPIO_Pin_6},                 /* К_ГВО02_REF/DET */
     {GPIOA, GPIO_Pin_9}, {GPIOA, GPIO_Pin_10},                /* TX1, RX1 */
-    {GPIOA, GPIO_Pin_13}, {GPIOA, GPIO_Pin_14},               /* DIO, CLK */
     {GPIOA, GPIO_Pin_15},                                     /* На УППБ */
 
     {GPIOB, GPIO_Pin_6}, {GPIOB, GPIO_Pin_7},                 /* АВАРИЯ_ГМ01-1, TSY1 */
@@ -60,6 +58,19 @@ static const GpioTestPin gpioTestPins[] =
 static volatile uint8_t gpioTestState = 0;
 static volatile uint32_t testTimerTicks = 0;
 
+static void DisableLSEForGPIO(void)
+{
+    RCC_APB1PeriphClockCmd(RCC_APB1Periph_PWR | RCC_APB1Periph_BKP, ENABLE);
+    PWR_BackupAccessCmd(ENABLE);
+    RCC_LSEConfig(RCC_LSE_OFF);
+
+    while(RCC_GetFlagStatus(RCC_FLAG_LSERDY) != RESET)
+    {
+    }
+
+    PWR_BackupAccessCmd(DISABLE);
+}
+
 static void GPIO_TestInit(void)
 {
     GPIO_InitTypeDef gpio = {0};
@@ -72,11 +83,13 @@ static void GPIO_TestInit(void)
                            RCC_APB2Periph_GPIOE |
                            RCC_APB2Periph_AFIO, ENABLE);
 
+    DisableLSEForGPIO();
+
     /*
-     * Release SWJ pins for GPIO testing. This intentionally disables
-     * the on-chip debug interface while this test firmware is running.
+     * Disable JTAG only. SWD remains available on PA13 and PA14.
+     * PA15 and PB3 are released for board testing and SPI1 remapping.
      */
-    GPIO_PinRemapConfig(GPIO_Remap_SWJ_Disable, ENABLE);
+    GPIO_PinRemapConfig(GPIO_Remap_SWJ_JTAGDisable, ENABLE);
 
     gpio.GPIO_Speed = GPIO_Speed_2MHz;
     gpio.GPIO_Mode = GPIO_Mode_Out_PP;
@@ -154,6 +167,21 @@ static void SPI_TestInit(void)
     SPI_Cmd(SPI3, ENABLE);
 }
 
+static uint8_t SPI_WaitFlag(SPI_TypeDef *spi, uint16_t flag, FlagStatus state)
+{
+    uint32_t timeout = 1000000UL;
+
+    while(SPI_I2S_GetFlagStatus(spi, flag) != state)
+    {
+        if(--timeout == 0)
+        {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
 static void SPI_TestTransfer(SPI_TypeDef *spi, GPIO_TypeDef *csPort,
                              uint16_t csPin, const uint8_t *data,
                              uint8_t length)
@@ -164,13 +192,22 @@ static void SPI_TestTransfer(SPI_TypeDef *spi, GPIO_TypeDef *csPort,
 
     for(i = 0; i < length; ++i)
     {
-        while(SPI_I2S_GetFlagStatus(spi, SPI_I2S_FLAG_TXE) == RESET) {}
+        if(!SPI_WaitFlag(spi, SPI_I2S_FLAG_TXE, SET))
+        {
+            break;
+        }
+
         SPI_I2S_SendData(spi, data[i]);
-        while(SPI_I2S_GetFlagStatus(spi, SPI_I2S_FLAG_RXNE) == RESET) {}
+
+        if(!SPI_WaitFlag(spi, SPI_I2S_FLAG_RXNE, SET))
+        {
+            break;
+        }
+
         (void)SPI_I2S_ReceiveData(spi);
     }
 
-    while(SPI_I2S_GetFlagStatus(spi, SPI_I2S_FLAG_BSY) == SET) {}
+    (void)SPI_WaitFlag(spi, SPI_I2S_FLAG_BSY, RESET);
     GPIO_SetBits(csPort, csPin);
 }
 
@@ -184,7 +221,6 @@ static void SPI_TestTask(void)
     {
         lastTransferTick = testTimerTicks;
 
-        /* Exercise both chip-select lines on each SPI bus in turn. */
         if(chipSelect == 0)
         {
             SPI_TestTransfer(SPI1, GPIOD, GPIO_Pin_7, pattern, sizeof(pattern));
@@ -200,18 +236,29 @@ static void SPI_TestTask(void)
     }
 }
 
-/*
- * TIM3 runs at 2 kHz. Each interrupt toggles the GPIO test set, producing
- * 1 kHz square waves. The same interrupt counter schedules SPI traffic.
- */
 static void GPIO_TestTimerInit(void)
 {
     TIM_TimeBaseInitTypeDef timer = {0};
-    uint32_t timerClockHz = SystemCoreClock;
+    uint32_t apb1Prescaler;
+    uint32_t apb1Clock;
+    uint32_t timerClock;
 
     RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM3, ENABLE);
 
-    timer.TIM_Prescaler = (uint16_t)(timerClockHz / 1000000UL - 1UL);
+    apb1Prescaler = (RCC->CFGR0 >> 8) & 0x07;
+    if(apb1Prescaler < 4)
+    {
+        apb1Prescaler = 1;
+    }
+    else
+    {
+        apb1Prescaler = 1UL << (apb1Prescaler - 3);
+    }
+
+    apb1Clock = SystemCoreClock / apb1Prescaler;
+    timerClock = (apb1Prescaler == 1) ? apb1Clock : (apb1Clock * 2UL);
+
+    timer.TIM_Prescaler = (uint16_t)(timerClock / 1000000UL - 1UL);
     timer.TIM_Period = 499;
     timer.TIM_ClockDivision = TIM_CKD_DIV1;
     timer.TIM_CounterMode = TIM_CounterMode_Up;
@@ -231,15 +278,18 @@ int main(void)
     GPIO_TestInit();
     SPI_TestInit();
 
-    /* Initialize Ethernet only; do not initialize UPPM/actuator modules. */
-    ETHERNET_Init();
-
+    /*
+     * Start the GPIO timer before Ethernet initialization. Even if PHY
+     * initialization stalls, the hardware test outputs keep running.
+     */
     GPIO_TestTimerInit();
+
+    ETHERNET_Init();
 
     while(1)
     {
-        ETHDRV_MainTask();
         SPI_TestTask();
+        ETHDRV_MainTask();
 
         if(recievedFrameData.frameLength > 0)
         {
