@@ -44,7 +44,9 @@ static const GpioTestPin gpioTestPins[] =
     {GPIOC, GPIO_Pin_0},                                      /* ВЫКЛ_+6В_ГМ01-4 */
     {GPIOC, GPIO_Pin_3},                                      /* ВЫКЛ_Г1 */
     {GPIOC, GPIO_Pin_10}, {GPIOC, GPIO_Pin_11}, {GPIOC, GPIO_Pin_12}, /* SPI2 */
-    {GPIOC, GPIO_Pin_13}, {GPIOC, GPIO_Pin_14}, {GPIOC, GPIO_Pin_15}, /* board control / TSY3 */
+    {GPIOC, GPIO_Pin_13},                                      /* ВЫКЛ_+6В_ГМ01-3 */
+    {GPIOC, GPIO_Pin_14},                                      /* TSY3 */
+    {GPIOC, GPIO_Pin_15},                                      /* АВАРИЯ_ГМ01-4 */
 
     {GPIOD, GPIO_Pin_0}, {GPIOD, GPIO_Pin_1},
     {GPIOD, GPIO_Pin_2}, {GPIOD, GPIO_Pin_3},                 /* С УППБ 1..4 */
