@@ -140,7 +140,7 @@ typedef union
     uint8_t rawData[ICMP_FULL_HEADER_SIZE];
 }ICMPFrame;
 
-extern uint8_t framesCounter;
+extern uint8_t ackFramesCounter;
 
 void ETHERNET_ParseUdpFrame(const RecievedFrameData* frame);
 void ETHERNET_ParseIcmpFrame(const RecievedFrameData* frame);

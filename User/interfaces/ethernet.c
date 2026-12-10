@@ -243,8 +243,8 @@ void ETHERNET_ParseUdpFrame(const RecievedFrameData* frame)
 
             ETH_TxPktChainMode(totalAnswerLen, answer);
 
-            if(framesCounter == 255) framesCounter = 0;
-            else framesCounter++;
+            if(ackFramesCounter == 255) ackFramesCounter = 0;
+            else ackFramesCounter++;
         }
     }
 }
@@ -258,7 +258,7 @@ void ETHERNET_SendFdkFrame()
         uint8_t rawFdkFrame[512] = {0};
         uint16_t payloadLen;
 
-        getFdkPayload(&(rawFdkFrame[UDP_PAYLOAD_POSITION]), &payloadLen);
+        getFdkFramePayload(&(rawFdkFrame[UDP_PAYLOAD_POSITION]), &payloadLen);
 
         uint16_t totalAnswerLen = UDP_FULL_HEADER_SIZE+payloadLen;
 
@@ -296,7 +296,7 @@ void ETHERNET_SendFdkFrame()
 
         ETH_TxPktChainMode(totalAnswerLen, rawFdkFrame);
 
-        if(framesCounter == 255) framesCounter = 0;
-        else framesCounter++;
+        if(ackFramesCounter == 255) ackFramesCounter = 0;
+        else ackFramesCounter++;
     }
 }

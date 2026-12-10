@@ -48,7 +48,7 @@ void parseFrame(const uint8_t* inData, uint32_t inDataLen, uint8_t* outData, uin
             frameHeader.structData.RK = __builtin_bswap32(*outDataLen);
             frameHeader.structData.RF128 = __builtin_bswap16(*outDataLen/16);
             frameHeader.structData.PF = 1;
-            frameHeader.structData.SCH = framesCounter;
+            frameHeader.structData.SCH = ackFramesCounter;
             frameHeader.structData.NF = 0;
 
             DatagramHeader datagramHeader;
@@ -97,7 +97,7 @@ void parseFrame(const uint8_t* inData, uint32_t inDataLen, uint8_t* outData, uin
             frameHeader.structData.RK = __builtin_bswap32(*outDataLen);
             frameHeader.structData.RF128 = __builtin_bswap16(*outDataLen/16);
             frameHeader.structData.PF = 1;
-            frameHeader.structData.SCH = framesCounter;
+            frameHeader.structData.SCH = ackFramesCounter;
             frameHeader.structData.NF = 0;
 
             DatagramHeader datagramHeader;
@@ -133,7 +133,7 @@ void mConvertEndians(UPPM_Command_Frame* comm)
     comm->index = __builtin_bswap32(comm->index);
 }
 
-void getFdkPayload(uint8_t* data_ptr, uint16_t* dataLen_ptr)
+void getFdkFramePayload(uint8_t* data_ptr, uint16_t* dataLen_ptr)
 {
     if(!data_ptr) return;
 
@@ -148,7 +148,7 @@ void getFdkPayload(uint8_t* data_ptr, uint16_t* dataLen_ptr)
     frameHeader.structData.RK = __builtin_bswap32(datagramSize);
     frameHeader.structData.RF128 = __builtin_bswap16(datagramSize/16);
     frameHeader.structData.PF = 1;
-    frameHeader.structData.SCH = framesCounter;
+    frameHeader.structData.SCH = ackFramesCounter;
     frameHeader.structData.NF = 0;
 
     DatagramHeader datagramHeader;
