@@ -36,7 +36,7 @@ static const GpioTestPin gpioTestPins[] =
     {GPIOA, GPIO_Pin_15},                                     /* На УППБ */
 
     {GPIOB, GPIO_Pin_6}, {GPIOB, GPIO_Pin_7},                 /* АВАРИЯ_ГМ01-1, TSY1 */
-    {GPIOB, GPIO_Pin_8}, {GPIOB, GPIO_Pin_9},                 /* SPI1_CS2, АВАРИЯ_ГМ01-2 */
+    {GPIOB, GPIO_Pin_9},                                      /* АВАРИЯ_ГМ01-2 */
     {GPIOB, GPIO_Pin_14}, {GPIOB, GPIO_Pin_15},               /* LED1, LED2 */
 
     {GPIOC, GPIO_Pin_0},                                      /* ВЫКЛ_+6В_ГМ01-4 */
