@@ -1,0 +1,20 @@
+name: Inspect schematic
+on: push
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract schematic text
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils tesseract-ocr
+          pdfinfo docs/scheme.PDF
+          pdftotext -layout docs/scheme.PDF /tmp/scheme.txt
+          cat /tmp/scheme.txt
+          mkdir -p /tmp/pages
+          pdftoppm -png -r 180 docs/scheme.PDF /tmp/pages/page
+          for f in /tmp/pages/*.png; do
+            echo "===== OCR: $f ====="
+            tesseract "$f" stdout 2>/dev/null
+          done
