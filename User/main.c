@@ -2,8 +2,8 @@
  * Hardware test firmware for CH32V307.
  *
  * RMII Ethernet stays active. Non-bus GPIOs toggle at 1 kHz.
- * SPI1 and the board's SPI2-labelled bus (SPI3 peripheral on CH32V307)
- * transmit short test patterns every 100 ms.
+ * The four SPI signal pads are temporarily toggled as GPIO at 1 kHz
+ * to verify their electrical paths independently of SPI configuration.
  */
 
 #include "debug.h"
@@ -33,6 +33,7 @@ static const GpioTestPin gpioTestPins[] =
     {GPIOA, GPIO_Pin_9}, {GPIOA, GPIO_Pin_10},                /* TX1, RX1 */
     {GPIOA, GPIO_Pin_15},                                     /* На УППБ */
 
+    {GPIOB, GPIO_Pin_3}, {GPIOB, GPIO_Pin_5},                 /* SPI diagnostic pins */
     {GPIOB, GPIO_Pin_6}, {GPIOB, GPIO_Pin_7},                 /* АВАРИЯ_ГМ01-1, TSY1 */
     {GPIOB, GPIO_Pin_9},                                      /* АВАРИЯ_ГМ01-2 */
     {GPIOB, GPIO_Pin_14}, {GPIOB, GPIO_Pin_15},               /* LED1, LED2 */
@@ -40,6 +41,7 @@ static const GpioTestPin gpioTestPins[] =
     {GPIOC, GPIO_Pin_0},                                      /* ВЫКЛ_+6В_ГМ01-4 */
     {GPIOC, GPIO_Pin_2},                                      /* PC2 */
     {GPIOC, GPIO_Pin_3},                                      /* ВЫКЛ_Г1 */
+    {GPIOC, GPIO_Pin_10}, {GPIOC, GPIO_Pin_12},               /* SPI diagnostic pins */
     {GPIOC, GPIO_Pin_13},                                     /* ВЫКЛ_+6В_ГМ01-3 */
     {GPIOC, GPIO_Pin_14},                                     /* TSY3 / OSC32_IN */
     {GPIOC, GPIO_Pin_15},                                     /* АВАРИЯ_ГМ01-4 / OSC32_OUT */
@@ -281,7 +283,7 @@ int main(void)
     Delay_Init();
 
     GPIO_TestInit();
-    SPI_TestInit();
+    /* SPI pins are temporarily configured as GPIO for electrical-path diagnosis. */
 
     /*
      * Start the GPIO timer before Ethernet initialization. Even if PHY
@@ -299,7 +301,6 @@ int main(void)
 
         while((testTimerTicks - spiTestStartTick) < 10000UL)
         {
-            SPI_TestTask();
         }
     }
 
@@ -307,7 +308,6 @@ int main(void)
 
     while(1)
     {
-        SPI_TestTask();
         ETHDRV_MainTask();
 
         if(recievedFrameData.frameLength > 0)
