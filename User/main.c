@@ -222,7 +222,7 @@ static void SPI_TestTask(void)
     static uint32_t lastTransferTick = 0;
     static uint8_t chipSelect = 0;
 
-    if((testTimerTicks - lastTransferTick) >= 200)
+    if((testTimerTicks - lastTransferTick) >= 20)
     {
         lastTransferTick = testTimerTicks;
 
@@ -288,6 +288,20 @@ int main(void)
      * initialization stalls, the hardware test outputs keep running.
      */
     GPIO_TestTimerInit();
+
+    /*
+     * Exercise both SPI buses for five seconds before Ethernet startup.
+     * This makes the SPI signals observable even if PHY initialization
+     * blocks while the Ethernet hardware is not connected or configured.
+     */
+    {
+        uint32_t spiTestStartTick = testTimerTicks;
+
+        while((testTimerTicks - spiTestStartTick) < 10000UL)
+        {
+            SPI_TestTask();
+        }
+    }
 
     ETHERNET_Init();
 
