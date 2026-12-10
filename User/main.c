@@ -1,8 +1,9 @@
 /*
  * Hardware test firmware for CH32V307.
  *
- * Ethernet RMII remains active. All selected board GPIOs toggle at 1 kHz
- * (2 kHz timer interrupt, output state changes on each interrupt).
+ * RMII Ethernet stays active. Non-bus GPIOs toggle at 1 kHz.
+ * SPI1 and the board's SPI2-labelled bus (SPI3 peripheral on CH32V307)
+ * transmit short test patterns every 100 ms.
  */
 
 #include "debug.h"
@@ -22,45 +23,42 @@ typedef struct
 
 /*
  * Board signals from schematic АБВГ.123456.001 Э3, sheet 2.
- *
- * Deliberately excluded:
- *  - RMII: PA1, PA2, PA7, PC1 (MDC), PC4, PC5, PB11, PB12, PB13
- *  - USART1 console: PA9/PA10
- *  - SWD/JTAG/boot: PA13/PA14, PA15, PB2, PB3/PB4
- *
- * GPIOs are exercised as push-pull outputs. External equipment is assumed
- * disconnected during this hardware test.
+ * RMII pins are reserved by Ethernet. SPI pins are controlled by SPI
+ * peripherals and are not included in the GPIO square-wave list.
  */
 static const GpioTestPin gpioTestPins[] =
 {
     {GPIOA, GPIO_Pin_0},                                      /* ВЫКЛ_ЗИ */
     {GPIOA, GPIO_Pin_3}, {GPIOA, GPIO_Pin_4},                 /* К_ГВО01_REF/DET */
     {GPIOA, GPIO_Pin_5}, {GPIOA, GPIO_Pin_6},                 /* К_ГВО02_REF/DET */
+    {GPIOA, GPIO_Pin_9}, {GPIOA, GPIO_Pin_10},                /* TX1, RX1 */
+    {GPIOA, GPIO_Pin_13}, {GPIOA, GPIO_Pin_14},               /* DIO, CLK */
+    {GPIOA, GPIO_Pin_15},                                     /* На УППБ */
 
     {GPIOB, GPIO_Pin_6}, {GPIOB, GPIO_Pin_7},                 /* АВАРИЯ_ГМ01-1, TSY1 */
     {GPIOB, GPIO_Pin_8}, {GPIOB, GPIO_Pin_9},                 /* SPI1_CS2, АВАРИЯ_ГМ01-2 */
     {GPIOB, GPIO_Pin_14}, {GPIOB, GPIO_Pin_15},               /* LED1, LED2 */
 
     {GPIOC, GPIO_Pin_0},                                      /* ВЫКЛ_+6В_ГМ01-4 */
+    {GPIOC, GPIO_Pin_2},                                      /* PC2 */
     {GPIOC, GPIO_Pin_3},                                      /* ВЫКЛ_Г1 */
-    {GPIOC, GPIO_Pin_10}, {GPIOC, GPIO_Pin_11}, {GPIOC, GPIO_Pin_12}, /* SPI2 */
-    {GPIOC, GPIO_Pin_13},                                      /* ВЫКЛ_+6В_ГМ01-3 */
-    {GPIOC, GPIO_Pin_14},                                      /* TSY3 */
-    {GPIOC, GPIO_Pin_15},                                      /* АВАРИЯ_ГМ01-4 */
+    {GPIOC, GPIO_Pin_13},                                     /* ВЫКЛ_+6В_ГМ01-3 */
+    {GPIOC, GPIO_Pin_14},                                     /* TSY3 / OSC32_IN */
+    {GPIOC, GPIO_Pin_15},                                     /* АВАРИЯ_ГМ01-4 / OSC32_OUT */
 
     {GPIOD, GPIO_Pin_0}, {GPIOD, GPIO_Pin_1},
     {GPIOD, GPIO_Pin_2}, {GPIOD, GPIO_Pin_3},                 /* С УППБ 1..4 */
     {GPIOD, GPIO_Pin_4}, {GPIOD, GPIO_Pin_5},                 /* ВЫКЛ +28В, КОНТ_+28В */
-    {GPIOD, GPIO_Pin_6}, {GPIOD, GPIO_Pin_7},                 /* КОНТ_-9В, SPI1_CS1 */
+    {GPIOD, GPIO_Pin_6},                                      /* КОНТ_-9В */
 
     {GPIOE, GPIO_Pin_0}, {GPIOE, GPIO_Pin_1},                 /* TSY2, ТЕМП_DQ */
-    {GPIOE, GPIO_Pin_2}, {GPIOE, GPIO_Pin_3},
     {GPIOE, GPIO_Pin_4}, {GPIOE, GPIO_Pin_5}, {GPIOE, GPIO_Pin_6}
 };
 
 #define GPIO_TEST_PIN_COUNT (sizeof(gpioTestPins) / sizeof(gpioTestPins[0]))
 
 static volatile uint8_t gpioTestState = 0;
+static volatile uint32_t testTimerTicks = 0;
 
 static void GPIO_TestInit(void)
 {
@@ -71,7 +69,14 @@ static void GPIO_TestInit(void)
                            RCC_APB2Periph_GPIOB |
                            RCC_APB2Periph_GPIOC |
                            RCC_APB2Periph_GPIOD |
-                           RCC_APB2Periph_GPIOE, ENABLE);
+                           RCC_APB2Periph_GPIOE |
+                           RCC_APB2Periph_AFIO, ENABLE);
+
+    /*
+     * Release SWJ pins for GPIO testing. This intentionally disables
+     * the on-chip debug interface while this test firmware is running.
+     */
+    GPIO_PinRemapConfig(GPIO_Remap_SWJ_Disable, ENABLE);
 
     gpio.GPIO_Speed = GPIO_Speed_2MHz;
     gpio.GPIO_Mode = GPIO_Mode_Out_PP;
@@ -84,10 +89,120 @@ static void GPIO_TestInit(void)
     }
 }
 
+static void SPI_TestInit(void)
+{
+    GPIO_InitTypeDef gpio = {0};
+    SPI_InitTypeDef spi = {0};
+
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOB |
+                           RCC_APB2Periph_GPIOC |
+                           RCC_APB2Periph_GPIOD |
+                           RCC_APB2Periph_GPIOE |
+                           RCC_APB2Periph_AFIO |
+                           RCC_APB2Periph_SPI1, ENABLE);
+    RCC_APB1PeriphClockCmd(RCC_APB1Periph_SPI3, ENABLE);
+
+    /* SPI1 remap: SCK/PB3, MISO/PB4, MOSI/PB5. */
+    GPIO_PinRemapConfig(GPIO_Remap_SPI1, ENABLE);
+
+    /* SPI3 remap: SCK/PC10, MISO/PC11, MOSI/PC12. */
+    GPIO_PinRemapConfig(GPIO_Remap_SPI3, ENABLE);
+
+    gpio.GPIO_Speed = GPIO_Speed_50MHz;
+    gpio.GPIO_Mode = GPIO_Mode_AF_PP;
+    gpio.GPIO_Pin = GPIO_Pin_3 | GPIO_Pin_5;
+    GPIO_Init(GPIOB, &gpio);
+    gpio.GPIO_Pin = GPIO_Pin_4;
+    gpio.GPIO_Mode = GPIO_Mode_IN_FLOATING;
+    GPIO_Init(GPIOB, &gpio);
+
+    gpio.GPIO_Mode = GPIO_Mode_AF_PP;
+    gpio.GPIO_Pin = GPIO_Pin_10 | GPIO_Pin_12;
+    GPIO_Init(GPIOC, &gpio);
+    gpio.GPIO_Pin = GPIO_Pin_11;
+    gpio.GPIO_Mode = GPIO_Mode_IN_FLOATING;
+    GPIO_Init(GPIOC, &gpio);
+
+    /* Board chip-select nets are controlled as ordinary GPIO outputs. */
+    gpio.GPIO_Mode = GPIO_Mode_Out_PP;
+    gpio.GPIO_Speed = GPIO_Speed_2MHz;
+    gpio.GPIO_Pin = GPIO_Pin_7;
+    GPIO_Init(GPIOD, &gpio);
+    gpio.GPIO_Pin = GPIO_Pin_8;
+    GPIO_Init(GPIOB, &gpio);
+    gpio.GPIO_Pin = GPIO_Pin_2 | GPIO_Pin_3;
+    GPIO_Init(GPIOE, &gpio);
+
+    GPIO_SetBits(GPIOD, GPIO_Pin_7);
+    GPIO_SetBits(GPIOB, GPIO_Pin_8);
+    GPIO_SetBits(GPIOE, GPIO_Pin_2 | GPIO_Pin_3);
+
+    spi.SPI_Direction = SPI_Direction_2Lines_FullDuplex;
+    spi.SPI_Mode = SPI_Mode_Master;
+    spi.SPI_DataSize = SPI_DataSize_8b;
+    spi.SPI_CPOL = SPI_CPOL_Low;
+    spi.SPI_CPHA = SPI_CPHA_1Edge;
+    spi.SPI_NSS = SPI_NSS_Soft;
+    spi.SPI_BaudRatePrescaler = SPI_BaudRatePrescaler_256;
+    spi.SPI_FirstBit = SPI_FirstBit_MSB;
+    spi.SPI_CRCPolynomial = 7;
+
+    SPI_Init(SPI1, &spi);
+    SPI_Cmd(SPI1, ENABLE);
+
+    SPI_Init(SPI3, &spi);
+    SPI_Cmd(SPI3, ENABLE);
+}
+
+static void SPI_TestTransfer(SPI_TypeDef *spi, GPIO_TypeDef *csPort,
+                             uint16_t csPin, const uint8_t *data,
+                             uint8_t length)
+{
+    uint8_t i;
+
+    GPIO_ResetBits(csPort, csPin);
+
+    for(i = 0; i < length; ++i)
+    {
+        while(SPI_I2S_GetFlagStatus(spi, SPI_I2S_FLAG_TXE) == RESET) {}
+        SPI_I2S_SendData(spi, data[i]);
+        while(SPI_I2S_GetFlagStatus(spi, SPI_I2S_FLAG_RXNE) == RESET) {}
+        (void)SPI_I2S_ReceiveData(spi);
+    }
+
+    while(SPI_I2S_GetFlagStatus(spi, SPI_I2S_FLAG_BSY) == SET) {}
+    GPIO_SetBits(csPort, csPin);
+}
+
+static void SPI_TestTask(void)
+{
+    static const uint8_t pattern[] = {0xA5, 0x5A, 0xC3, 0x3C};
+    static uint32_t lastTransferTick = 0;
+    static uint8_t chipSelect = 0;
+
+    if((testTimerTicks - lastTransferTick) >= 200)
+    {
+        lastTransferTick = testTimerTicks;
+
+        /* Exercise both chip-select lines on each SPI bus in turn. */
+        if(chipSelect == 0)
+        {
+            SPI_TestTransfer(SPI1, GPIOD, GPIO_Pin_7, pattern, sizeof(pattern));
+            SPI_TestTransfer(SPI3, GPIOE, GPIO_Pin_2, pattern, sizeof(pattern));
+        }
+        else
+        {
+            SPI_TestTransfer(SPI1, GPIOB, GPIO_Pin_8, pattern, sizeof(pattern));
+            SPI_TestTransfer(SPI3, GPIOE, GPIO_Pin_3, pattern, sizeof(pattern));
+        }
+
+        chipSelect ^= 1;
+    }
+}
+
 /*
- * TIM3 input clock is HCLK for the configured APB1 timer clocking.
- * A 1 MHz counter and ARR=499 produce a 2 kHz update interrupt.
- * Toggling on each interrupt gives a 1 kHz square wave on every test pin.
+ * TIM3 runs at 2 kHz. Each interrupt toggles the GPIO test set, producing
+ * 1 kHz square waves. The same interrupt counter schedules SPI traffic.
  */
 static void GPIO_TestTimerInit(void)
 {
@@ -112,14 +227,9 @@ int main(void)
 {
     SystemCoreClockUpdate();
     Delay_Init();
-    USART_Printf_Init(115200);
-
-    printf("\r\nUPPM hardware GPIO test\r\n");
-    printf("System clock: %lu Hz\r\n", (unsigned long)SystemCoreClock);
-    printf("GPIO test pins: %lu; output frequency: 1 kHz\r\n",
-           (unsigned long)GPIO_TEST_PIN_COUNT);
 
     GPIO_TestInit();
+    SPI_TestInit();
 
     /* Initialize Ethernet only; do not initialize UPPM/actuator modules. */
     ETHERNET_Init();
@@ -129,6 +239,7 @@ int main(void)
     while(1)
     {
         ETHDRV_MainTask();
+        SPI_TestTask();
 
         if(recievedFrameData.frameLength > 0)
         {
@@ -148,11 +259,6 @@ int main(void)
                 {
                     ETHERNET_ParseIcmpFrame(&recievedFrameData);
                 }
-                else if(protocol == IPv4_PROTOCOL_UDP)
-                {
-                    /* UDP is received and classified; application commands
-                     * are intentionally not dispatched in hardware-test mode. */
-                }
             }
 
             recievedFrameData.frameLength = 0;
@@ -167,6 +273,7 @@ void TIM3_IRQHandler(void)
     if(TIM_GetITStatus(TIM3, TIM_IT_Update) != RESET)
     {
         gpioTestState = !gpioTestState;
+        ++testTimerTicks;
 
         for(i = 0; i < GPIO_TEST_PIN_COUNT; ++i)
         {
