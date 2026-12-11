@@ -89,12 +89,9 @@ static void GPIO_TestInit(void)
 
     /*
      * Disable JTAG only. SWD remains available on PA13 and PA14.
-     * PA15 and PB3 are released for board testing and SPI1 remapping.
-     */
-    /*
-     * CH32V30x SDK variant in this project does not define the
-     * GPIO_Remap_SWJ_JTAGDisable alias. Program SWJ_CFG directly:
-     * 010 disables JTAG-DP while keeping SW-DP (WCH-Link) enabled.
+     * PA15 is released from JTAG for board testing.
+     * The CH32V30x SDK variant does not define the JTAG-disable alias,
+     * so SWJ_CFG is programmed directly: 010 keeps SW-DP enabled.
      */
     AFIO->PCFR1 = (AFIO->PCFR1 & ~0x07000000UL) | 0x02000000UL;
 
