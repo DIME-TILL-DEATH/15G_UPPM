@@ -2,8 +2,7 @@
  * Hardware test firmware for CH32V307.
  *
  * RMII Ethernet stays active. Non-bus GPIOs toggle at 1 kHz.
- * The four SPI signal pads are temporarily toggled as GPIO at 1 kHz
- * to verify their electrical paths independently of SPI configuration.
+ * SPI1 and SPI3 transmit test patterns on their remapped board pins.
  */
 
 #include "debug.h"
@@ -21,8 +20,8 @@ typedef struct
 
 /*
  * Board signals from schematic АБВГ.123456.001 Э3, sheet 2.
- * RMII pins are reserved by Ethernet. Four SPI signal pads are included
- * in the GPIO square-wave list for electrical-path diagnosis.
+ * RMII pins are reserved by Ethernet. SPI signal pads are configured
+ * for their remapped peripheral functions.
  * PA13 and PA14 remain assigned to SWD.
  */
 static const GpioTestPin gpioTestPins[] =
@@ -33,7 +32,6 @@ static const GpioTestPin gpioTestPins[] =
     {GPIOA, GPIO_Pin_9}, {GPIOA, GPIO_Pin_10},                /* TX1, RX1 */
     {GPIOA, GPIO_Pin_15},                                     /* На УППБ */
 
-    {GPIOB, GPIO_Pin_3}, {GPIOB, GPIO_Pin_5},                 /* SPI diagnostic pins */
     {GPIOB, GPIO_Pin_6}, {GPIOB, GPIO_Pin_7},                 /* АВАРИЯ_ГМ01-1, TSY1 */
     {GPIOB, GPIO_Pin_9},                                      /* АВАРИЯ_ГМ01-2 */
     {GPIOB, GPIO_Pin_14}, {GPIOB, GPIO_Pin_15},               /* LED1, LED2 */
@@ -41,7 +39,6 @@ static const GpioTestPin gpioTestPins[] =
     {GPIOC, GPIO_Pin_0},                                      /* ВЫКЛ_+6В_ГМ01-4 */
     {GPIOC, GPIO_Pin_2},                                      /* PC2 */
     {GPIOC, GPIO_Pin_3},                                      /* ВЫКЛ_Г1 */
-    {GPIOC, GPIO_Pin_10}, {GPIOC, GPIO_Pin_12},               /* SPI diagnostic pins */
     {GPIOC, GPIO_Pin_13},                                     /* ВЫКЛ_+6В_ГМ01-3 */
     {GPIOC, GPIO_Pin_14},                                     /* TSY3 / OSC32_IN */
     {GPIOC, GPIO_Pin_15},                                     /* АВАРИЯ_ГМ01-4 / OSC32_OUT */
@@ -93,7 +90,15 @@ static void GPIO_TestInit(void)
      * The CH32V30x SDK variant does not define the JTAG-disable alias,
      * so SWJ_CFG is programmed directly: 010 keeps SW-DP enabled.
      */
-    AFIO->PCFR1 = (AFIO->PCFR1 & ~0x07000000UL) | 0x02000000UL;
+    /*
+     * Disable JTAG only. SWD remains available on PA13 and PA14.
+     * SWJ_CFG 010 disables JTAG-DP while keeping SW-DP enabled.
+     *
+     * SPI1 remap: PCFR1 bit 0, PB3/PB4/PB5.
+     * SPI3 remap: PCFR1 bit 28, PC10/PC11/PC12.
+     */
+    AFIO->PCFR1 = (AFIO->PCFR1 & ~0x07000000UL) |
+                  0x02000000UL | (1UL << 0) | (1UL << 28);
 
     gpio.GPIO_Speed = GPIO_Speed_2MHz;
     gpio.GPIO_Mode = GPIO_Mode_Out_PP;
@@ -140,13 +145,94 @@ static void GPIO_TestTimerInit(void)
     TIM_Cmd(TIM3, ENABLE);
 }
 
+static void SPI_TestInit(void)
+{
+    GPIO_InitTypeDef gpio = {0};
+    SPI_InitTypeDef spi = {0};
+
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOB |
+                           RCC_APB2Periph_GPIOC |
+                           RCC_APB2Periph_SPI1, ENABLE);
+    RCC_APB1PeriphClockCmd(RCC_APB1Periph_SPI3, ENABLE);
+
+    gpio.GPIO_Speed = GPIO_Speed_50MHz;
+    gpio.GPIO_Mode = GPIO_Mode_AF_PP;
+    gpio.GPIO_Pin = GPIO_Pin_3 | GPIO_Pin_5;
+    GPIO_Init(GPIOB, &gpio);
+
+    gpio.GPIO_Pin = GPIO_Pin_4;
+    gpio.GPIO_Mode = GPIO_Mode_IN_FLOATING;
+    GPIO_Init(GPIOB, &gpio);
+
+    gpio.GPIO_Mode = GPIO_Mode_AF_PP;
+    gpio.GPIO_Pin = GPIO_Pin_10 | GPIO_Pin_12;
+    GPIO_Init(GPIOC, &gpio);
+
+    gpio.GPIO_Pin = GPIO_Pin_11;
+    gpio.GPIO_Mode = GPIO_Mode_IN_FLOATING;
+    GPIO_Init(GPIOC, &gpio);
+
+    spi.SPI_Direction = SPI_Direction_2Lines_FullDuplex;
+    spi.SPI_Mode = SPI_Mode_Master;
+    spi.SPI_DataSize = SPI_DataSize_8b;
+    spi.SPI_CPOL = SPI_CPOL_Low;
+    spi.SPI_CPHA = SPI_CPHA_1Edge;
+    spi.SPI_NSS = SPI_NSS_Soft;
+    spi.SPI_BaudRatePrescaler = SPI_BaudRatePrescaler_64;
+    spi.SPI_FirstBit = SPI_FirstBit_MSB;
+    spi.SPI_CRCPolynomial = 7;
+
+    SPI_Init(SPI1, &spi);
+    SPI_NSSInternalSoftwareConfig(SPI1, SPI_NSSInternalSoft_Set);
+    SPI_Cmd(SPI1, ENABLE);
+
+    SPI_Init(SPI3, &spi);
+    SPI_NSSInternalSoftwareConfig(SPI3, SPI_NSSInternalSoft_Set);
+    SPI_Cmd(SPI3, ENABLE);
+}
+
+static void SPI_TestTransfer(SPI_TypeDef *spi)
+{
+    static const uint8_t testPattern[] = {0xA5, 0x5A, 0xC3, 0x3C};
+    uint8_t i;
+
+    for(i = 0; i < sizeof(testPattern); ++i)
+    {
+        while(SPI_I2S_GetFlagStatus(spi, SPI_I2S_FLAG_TXE) == RESET)
+        {
+        }
+        SPI_I2S_SendData(spi, testPattern[i]);
+
+        while(SPI_I2S_GetFlagStatus(spi, SPI_I2S_FLAG_RXNE) == RESET)
+        {
+        }
+        (void)SPI_I2S_ReceiveData(spi);
+    }
+
+    while(SPI_I2S_GetFlagStatus(spi, SPI_I2S_FLAG_BSY) != RESET)
+    {
+    }
+}
+
+static void SPI_TestTask(void)
+{
+    static uint32_t lastTransferTick = 0;
+
+    if((uint32_t)(testTimerTicks - lastTransferTick) >= 20UL)
+    {
+        lastTransferTick = testTimerTicks;
+        SPI_TestTransfer(SPI1);
+        SPI_TestTransfer(SPI3);
+    }
+}
+
 int main(void)
 {
     SystemCoreClockUpdate();
     Delay_Init();
 
     GPIO_TestInit();
-    /* SPI pins are temporarily configured as GPIO for electrical-path diagnosis. */
+    SPI_TestInit();
 
     /*
      * Start the GPIO timer before Ethernet initialization. Even if PHY
@@ -158,6 +244,7 @@ int main(void)
 
     while(1)
     {
+        SPI_TestTask();
         ETHDRV_MainTask();
 
         if(recievedFrameData.frameLength > 0)
