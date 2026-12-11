@@ -29,7 +29,6 @@ static const GpioTestPin gpioTestPins[] =
     {GPIOA, GPIO_Pin_0},                                      /* ВЫКЛ_ЗИ */
     {GPIOA, GPIO_Pin_3}, {GPIOA, GPIO_Pin_4},                 /* К_ГВО01_REF/DET */
     {GPIOA, GPIO_Pin_5}, {GPIOA, GPIO_Pin_6},                 /* К_ГВО02_REF/DET */
-    {GPIOA, GPIO_Pin_9}, {GPIOA, GPIO_Pin_10},                /* TX1, RX1 */
     {GPIOA, GPIO_Pin_15},                                     /* На УППБ */
 
     {GPIOB, GPIO_Pin_6}, {GPIOB, GPIO_Pin_7},                 /* АВАРИЯ_ГМ01-1, TSY1 */
@@ -245,6 +244,7 @@ int main(void)
 {
     SystemCoreClockUpdate();
     Delay_Init();
+    USART_Printf_Init(115200);
 
     GPIO_TestInit();
     SPI_TestInit();
