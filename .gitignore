@@ -56,3 +56,5 @@ Debug/*
 obj/*
 Peripheral/*
 Startup/*
+
+.mrs/*
