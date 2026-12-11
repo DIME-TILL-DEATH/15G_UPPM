@@ -191,6 +191,21 @@ static void SPI_TestInit(void)
     SPI_Cmd(SPI3, ENABLE);
 }
 
+static uint8_t SPI_WaitForFlag(SPI_TypeDef *spi, uint16_t flag, FlagStatus state)
+{
+    uint32_t timeout = 100000UL;
+
+    while(SPI_I2S_GetFlagStatus(spi, flag) != state)
+    {
+        if(timeout-- == 0)
+        {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
 static void SPI_TestTransfer(SPI_TypeDef *spi)
 {
     static const uint8_t testPattern[] = {0xA5, 0x5A, 0xC3, 0x3C};
@@ -198,20 +213,20 @@ static void SPI_TestTransfer(SPI_TypeDef *spi)
 
     for(i = 0; i < sizeof(testPattern); ++i)
     {
-        while(SPI_I2S_GetFlagStatus(spi, SPI_I2S_FLAG_TXE) == RESET)
+        if(!SPI_WaitForFlag(spi, SPI_I2S_FLAG_TXE, SET))
         {
+            return;
         }
         SPI_I2S_SendData(spi, testPattern[i]);
 
-        while(SPI_I2S_GetFlagStatus(spi, SPI_I2S_FLAG_RXNE) == RESET)
+        if(!SPI_WaitForFlag(spi, SPI_I2S_FLAG_RXNE, SET))
         {
+            return;
         }
         (void)SPI_I2S_ReceiveData(spi);
     }
 
-    while(SPI_I2S_GetFlagStatus(spi, SPI_I2S_FLAG_BSY) != RESET)
-    {
-    }
+    (void)SPI_WaitForFlag(spi, SPI_I2S_FLAG_BSY, RESET);
 }
 
 static void SPI_TestTask(void)
